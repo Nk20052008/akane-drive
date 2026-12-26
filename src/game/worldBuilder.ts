@@ -42,7 +42,8 @@ export interface WorldObjects {
   shrineBellGroup: THREE.Group;
   vendingLightMap: Map<string, { light: THREE.PointLight; screenMat: THREE.MeshStandardMaterial }>;
   stampRings: Map<string, THREE.Mesh>;
-  update: (elapsed: number, lampFactor: number, isRain: boolean) => void;
+  signalLightMeshes: { red: THREE.MeshBasicMaterial; yellow: THREE.MeshBasicMaterial; green: THREE.MeshBasicMaterial }[];
+  update: (elapsed: number, lampFactor: number, wetness: number) => void;
 }
 
 export function buildWorld(textures: TextureBundle): WorldObjects {
@@ -60,6 +61,7 @@ export function buildWorld(textures: TextureBundle): WorldObjects {
   const norenMeshes: THREE.Mesh[] = [];
   const vendingLightMap = new Map<string, { light: THREE.PointLight; screenMat: THREE.MeshStandardMaterial }>();
   const stampRings = new Map<string, THREE.Mesh>();
+  const signalLightMeshes: { red: THREE.MeshBasicMaterial; yellow: THREE.MeshBasicMaterial; green: THREE.MeshBasicMaterial }[] = [];
 
   // Helper: check building clearance before spawning trees/poles
   const isClearOfBuildings = (x: number, z: number, pad: number): boolean => {
@@ -298,7 +300,7 @@ export function buildWorld(textures: TextureBundle): WorldObjects {
   curbMesh.receiveShadow = true;
   root.add(curbMesh);
 
-  // Town Main Street Crosswalk Stripes
+  // Town Main Street Crosswalk Stripes + Real Animated Japanese Traffic Signals
   const stripeMat = new THREE.MeshBasicMaterial({ color: 0xe8e5dc });
   for (const cz of [2, -26]) {
     const nr = getNearestRoad(96, cz);
@@ -307,6 +309,90 @@ export function buildWorld(textures: TextureBundle): WorldObjects {
       st.rotation.x = -Math.PI / 2;
       st.position.set(nr.sample.x + k * 1.05, nr.sample.y + 0.085, nr.sample.z);
       root.add(st);
+    }
+  }
+  // Overhead horizontal Japanese traffic signal at z = 2
+  const sigNr = getNearestRoad(96, 2);
+  const sigPoleX = sigNr.sample.x + 6.4;
+  const sigPoleZ = sigNr.sample.z;
+  const sigY = getHeightAt(sigPoleX, sigPoleZ);
+  const sigPole = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.14, 6.2, 8), metalMat);
+  sigPole.position.set(sigPoleX, sigY + 3.1, sigPoleZ);
+  const sigArm = new THREE.Mesh(new THREE.BoxGeometry(7.2, 0.16, 0.16), metalMat);
+  sigArm.position.set(sigPoleX - 3.6, sigY + 5.75, sigPoleZ);
+  const sigHousing = new THREE.Mesh(
+    new THREE.BoxGeometry(1.75, 0.56, 0.36),
+    new THREE.MeshStandardMaterial({ color: 0x262a30, roughness: 0.5, metalness: 0.4 })
+  );
+  sigHousing.position.set(sigPoleX - 5.2, sigY + 5.75, sigPoleZ);
+  const sigGreen = new THREE.MeshBasicMaterial({ color: 0x22ee99 });
+  const sigYellow = new THREE.MeshBasicMaterial({ color: 0x30230a });
+  const sigRed = new THREE.MeshBasicMaterial({ color: 0x2f0c0a });
+  signalLightMeshes.push({ red: sigRed, yellow: sigYellow, green: sigGreen });
+  const lensGeo = new THREE.CircleGeometry(0.17, 14);
+  for (const faceZ of [0.19, -0.19]) {
+    const rot = faceZ > 0 ? 0 : Math.PI;
+    const gL = new THREE.Mesh(lensGeo, sigGreen);
+    gL.position.set(sigPoleX - 5.72, sigY + 5.75, sigPoleZ + faceZ);
+    gL.rotation.y = rot;
+    const yL = new THREE.Mesh(lensGeo, sigYellow);
+    yL.position.set(sigPoleX - 5.2, sigY + 5.75, sigPoleZ + faceZ);
+    yL.rotation.y = rot;
+    const rL = new THREE.Mesh(lensGeo, sigRed);
+    rL.position.set(sigPoleX - 4.68, sigY + 5.75, sigPoleZ + faceZ);
+    rL.rotation.y = rot;
+    root.add(gL, yL, rL);
+  }
+  root.add(sigPole, sigArm, sigHousing);
+
+  // Touge Road Reflectors (amber & red night cat's eyes along mountain curve shoulders)
+  const reflGeo = new THREE.BoxGeometry(0.14, 0.08, 0.24);
+  const reflMat = new THREE.MeshBasicMaterial({ color: 0xffaa2b });
+  const reflMatrices: THREE.Matrix4[] = [];
+  const tmpRefl = new THREE.Object3D();
+  for (let i = 0; i < ROAD_SAMPLE_COUNT; i += 3) {
+    const s = roadSamples[i];
+    if (s.z < 48 && s.x > 65) continue;
+    for (const side of [-1, 1]) {
+      const rx = s.x + s.nx * (ROAD_HALF_WIDTH + 0.12) * side;
+      const rz = s.z + s.nz * (ROAD_HALF_WIDTH + 0.12) * side;
+      tmpRefl.position.set(rx, s.y + 0.1, rz);
+      tmpRefl.rotation.set(0, Math.atan2(s.tx, s.tz), 0);
+      tmpRefl.updateMatrix();
+      reflMatrices.push(tmpRefl.matrix.clone());
+    }
+  }
+  if (reflMatrices.length > 0) {
+    const reflInst = new THREE.InstancedMesh(reflGeo, reflMat, reflMatrices.length);
+    reflMatrices.forEach((m, idx) => reflInst.setMatrixAt(idx, m));
+    reflInst.instanceMatrix.needsUpdate = true;
+    root.add(reflInst);
+  }
+
+  // Rural wooden fences flanking village paddies & lakeside wooden viewing pier
+  const fencePostGeo = new THREE.BoxGeometry(0.14, 0.92, 0.14);
+  const fenceRailGeo = new THREE.BoxGeometry(2.6, 0.09, 0.07);
+  for (let fz = -24; fz <= 36; fz += 2.6) {
+    const fx = -96.5;
+    const fy = getHeightAt(fx, fz);
+    const p = new THREE.Mesh(fencePostGeo, cedarMat);
+    p.position.set(fx, fy + 0.45, fz);
+    const r = new THREE.Mesh(fenceRailGeo, cedarMat);
+    r.rotation.y = Math.PI / 2;
+    r.position.set(fx, fy + 0.72, fz + 1.3);
+    root.add(p, r);
+  }
+  // Small lakeside timber pier overlooking Mt. Fuji
+  const pierDeck = new THREE.Mesh(new THREE.BoxGeometry(3.4, 0.22, 6.8), cedarMat);
+  pierDeck.position.set(POND_CENTER.x, WATER_LEVEL + 0.48, POND_CENTER.z + POND_CENTER.rz - 2.2);
+  pierDeck.castShadow = true;
+  pierDeck.receiveShadow = true;
+  root.add(pierDeck);
+  for (const px of [-1.45, 1.45]) {
+    for (const pz of [-2.4, 0, 2.4]) {
+      const pile = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.13, 1.8, 8), darkWoodMat);
+      pile.position.set(POND_CENTER.x + px, WATER_LEVEL - 0.12, POND_CENTER.z + POND_CENTER.rz - 2.2 + pz);
+      root.add(pile);
     }
   }
 
@@ -1318,18 +1404,20 @@ export function buildWorld(textures: TextureBundle): WorldObjects {
   }
 
   // Dynamic update hook for rippling water, fluttering noren, glowing lamps & wet asphalt
-  const update = (elapsed: number, lampFactor: number, isRain: boolean) => {
+  const update = (elapsed: number, lampFactor: number, wetness: number) => {
     for (const wm of waterMats) {
       if (wm.normalMap) {
         wm.normalMap.offset.set(elapsed * 0.04, elapsed * 0.08);
       }
-      wm.roughness = isRain ? 0.06 : 0.12;
+      wm.roughness = wetness > 0.3 ? 0.05 : 0.12;
     }
 
-    // Wet asphalt shimmer in evening rain
-    asphaltMat.roughness = THREE.MathUtils.lerp(asphaltMat.roughness, isRain ? 0.24 : 0.78, 0.06);
-    asphaltMat.metalness = THREE.MathUtils.lerp(asphaltMat.metalness, isRain ? 0.38 : 0.06, 0.06);
-    asphaltMat.color.setHex(isRain ? 0x9aa2b0 : 0xffffff);
+    // Wet asphalt shimmer scaled smoothly across Clear / Light Rain / Heavy Rain
+    const targetRough = THREE.MathUtils.lerp(0.78, 0.14, wetness);
+    const targetMetal = THREE.MathUtils.lerp(0.06, 0.48, wetness);
+    asphaltMat.roughness = THREE.MathUtils.lerp(asphaltMat.roughness, targetRough, 0.08);
+    asphaltMat.metalness = THREE.MathUtils.lerp(asphaltMat.metalness, targetMetal, 0.08);
+    asphaltMat.color.setHex(wetness > 0.6 ? 0x808896 : wetness > 0.2 ? 0x9aa2b0 : 0xffffff);
 
     // Subtle wind sway on noren curtains
     for (let i = 0; i < norenMeshes.length; i++) {
@@ -1374,6 +1462,7 @@ export function buildWorld(textures: TextureBundle): WorldObjects {
     shrineBellGroup,
     vendingLightMap,
     stampRings,
+    signalLightMeshes,
     update,
   };
 }

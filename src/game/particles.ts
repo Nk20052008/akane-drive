@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import type { TextureBundle } from './textures';
-import type { WeatherMode } from './types';
+import type { GraphicsPreset, WeatherMode } from './types';
 
 interface Puff {
   x: number;
@@ -12,38 +12,33 @@ interface Puff {
   life: number;
   maxLife: number;
   size: number;
-  color: number;
 }
 
 export class ParticleSystem {
   public readonly group = new THREE.Group();
 
-  // Drifting ambient sakura petals (InstancedMesh)
   private readonly petalCount = 340;
   private readonly petalInst: THREE.InstancedMesh;
   private readonly petalData: { x: number; y: number; z: number; vx: number; vy: number; vz: number; rx: number; ry: number; rz: number; scale: number; phase: number }[] = [];
 
-  // Shrine bell burst petals
   private readonly burstCount = 90;
   private readonly burstInst: THREE.InstancedMesh;
   private readonly burstData: Puff[] = [];
 
-  // Rain streaks (LineSegments)
-  private readonly rainCount = 700;
+  private readonly rainCount = 1200;
   private readonly rainLines: THREE.LineSegments;
   private readonly rainPos: Float32Array;
   private readonly rainData: { x: number; y: number; z: number; speed: number }[] = [];
 
-  // Tire smoke + footstep puffs pool
-  private readonly smokeCount = 90;
+  private readonly smokeCount = 96;
   private readonly smokeSprites: THREE.Sprite[] = [];
   private readonly smokeData: Puff[] = [];
   private smokeCursor = 0;
 
+  private qualityScale = 1.0;
   private readonly dummy = new THREE.Object3D();
 
   constructor(textures: TextureBundle) {
-    // Sakura petals
     const pGeo = new THREE.PlaneGeometry(0.24, 0.24);
     const pMat = new THREE.MeshBasicMaterial({
       map: textures.petalAlpha,
@@ -73,7 +68,6 @@ export class ParticleSystem {
     }
     this.group.add(this.petalInst);
 
-    // Shrine bell golden-sakura burst
     const bMat = new THREE.MeshBasicMaterial({
       map: textures.petalAlpha,
       color: 0xffe4b8,
@@ -85,24 +79,23 @@ export class ParticleSystem {
     this.burstInst = new THREE.InstancedMesh(pGeo, bMat, this.burstCount);
     this.burstInst.frustumCulled = false;
     for (let i = 0; i < this.burstCount; i++) {
-      this.burstData.push({ x: 0, y: -100, z: 0, vx: 0, vy: 0, vz: 0, life: 0, maxLife: 1, size: 1, color: 0xffffff });
+      this.burstData.push({ x: 0, y: -100, z: 0, vx: 0, vy: 0, vz: 0, life: 0, maxLife: 1, size: 1 });
     }
     this.group.add(this.burstInst);
 
-    // Falling rain streaks
     this.rainPos = new Float32Array(this.rainCount * 6);
     for (let i = 0; i < this.rainCount; i++) {
       this.rainData.push({
-        x: (Math.random() - 0.5) * 58,
-        y: Math.random() * 26,
-        z: (Math.random() - 0.5) * 58,
-        speed: 22 + Math.random() * 10,
+        x: (Math.random() - 0.5) * 60,
+        y: Math.random() * 28,
+        z: (Math.random() - 0.5) * 60,
+        speed: 22 + Math.random() * 14,
       });
     }
     const rGeo = new THREE.BufferGeometry();
     rGeo.setAttribute('position', new THREE.BufferAttribute(this.rainPos, 3));
     const rMat = new THREE.LineBasicMaterial({
-      color: 0xc2d4f0,
+      color: 0xc8daf4,
       transparent: true,
       opacity: 0.36,
       depthWrite: false,
@@ -112,7 +105,6 @@ export class ParticleSystem {
     this.rainLines.visible = false;
     this.group.add(this.rainLines);
 
-    // Pooled smoke / dust sprites
     for (let i = 0; i < this.smokeCount; i++) {
       const mat = new THREE.SpriteMaterial({
         map: textures.smokeTex,
@@ -125,8 +117,12 @@ export class ParticleSystem {
       sp.visible = false;
       this.group.add(sp);
       this.smokeSprites.push(sp);
-      this.smokeData.push({ x: 0, y: -50, z: 0, vx: 0, vy: 0, vz: 0, life: 0, maxLife: 1, size: 1, color: 0xffffff });
+      this.smokeData.push({ x: 0, y: -50, z: 0, vx: 0, vy: 0, vz: 0, life: 0, maxLife: 1, size: 1 });
     }
+  }
+
+  public setGraphicsQuality(preset: GraphicsPreset): void {
+    this.qualityScale = preset === 'low' ? 0.35 : preset === 'medium' ? 0.68 : preset === 'high' ? 1.0 : 1.0;
   }
 
   public spawnSmoke(x: number, y: number, z: number, vx: number, vy: number, vz: number, size = 0.75, maxLife = 0.9, color = 0xe9e6ee): void {
@@ -141,7 +137,6 @@ export class ParticleSystem {
     d.life = maxLife;
     d.maxLife = maxLife;
     d.size = size;
-    d.color = color;
     const sp = this.smokeSprites[i];
     sp.visible = true;
     (sp.material as THREE.SpriteMaterial).color.setHex(color);
@@ -176,8 +171,12 @@ export class ParticleSystem {
     carWakeZ: number,
     carSpeed: number
   ): void {
-    const activePetals = weather === 'sakura' ? this.petalCount : weather === 'rain' ? 75 : 170;
-    const windBoost = weather === 'sakura' ? 2.1 : 1.0;
+    const isRain = weather === 'light_rain' || weather === 'heavy_rain';
+    const isHeavy = weather === 'heavy_rain';
+    const basePetals =
+      weather === 'sakura' ? this.petalCount : isHeavy ? 20 : weather === 'light_rain' ? 50 : weather === 'fog' ? 60 : 120;
+    const activePetals = Math.round(basePetals * this.qualityScale);
+    const windBoost = weather === 'sakura' ? 2.1 : isHeavy ? 2.5 : 1.0;
 
     for (let i = 0; i < this.petalCount; i++) {
       if (i >= activePetals) {
@@ -193,7 +192,6 @@ export class ParticleSystem {
       p.y += (p.vy + Math.sin(elapsed * 2.1 + p.phase) * 0.25) * dt;
       p.z += (p.vz * windBoost + Math.cos(elapsed * 1.1 + p.phase) * 0.55) * dt;
 
-      // Swirling car wake vortex!
       if (carSpeed > 4) {
         const dx = p.x - carWakeX;
         const dy = p.y - carWakeY;
@@ -207,7 +205,6 @@ export class ParticleSystem {
         }
       }
 
-      // Wrap smoothly around focus target
       const half = 32;
       if (p.x < focusX - half) p.x += half * 2;
       else if (p.x > focusX + half) p.x -= half * 2;
@@ -231,7 +228,6 @@ export class ParticleSystem {
     }
     this.petalInst.instanceMatrix.needsUpdate = true;
 
-    // Shrine burst update
     for (let i = 0; i < this.burstCount; i++) {
       const b = this.burstData[i];
       if (b.life <= 0) {
@@ -248,7 +244,6 @@ export class ParticleSystem {
       b.x += (b.vx + Math.sin(elapsed * 3.5 + i) * 0.8) * dt;
       b.y += b.vy * dt;
       b.z += (b.vz + Math.cos(elapsed * 3.1 + i) * 0.8) * dt;
-
       this.dummy.position.set(b.x, b.y, b.z);
       this.dummy.rotation.set(elapsed * 3 + i, elapsed * 2.1 + i * 0.5, i);
       this.dummy.scale.setScalar(b.size * Math.min(1, b.life));
@@ -257,31 +252,38 @@ export class ParticleSystem {
     }
     this.burstInst.instanceMatrix.needsUpdate = true;
 
-    // Rain streaks
-    this.rainLines.visible = weather === 'rain';
-    if (this.rainLines.visible) {
+    // Rain streaks (scaled by Light vs Heavy + graphics preset)
+    this.rainLines.visible = isRain;
+    if (isRain) {
+      const activeRain = Math.round((isHeavy ? this.rainCount : 580) * this.qualityScale);
+      const streakLen = isHeavy ? 1.85 : 1.15;
+      const windX = isHeavy ? -0.34 : -0.14;
+      (this.rainLines.material as THREE.LineBasicMaterial).opacity = isHeavy ? 0.52 : 0.3;
       const pos = this.rainPos;
       for (let i = 0; i < this.rainCount; i++) {
+        const j = i * 6;
+        if (i >= activeRain) {
+          pos[j] = pos[j + 1] = pos[j + 2] = pos[j + 3] = pos[j + 4] = pos[j + 5] = -999;
+          continue;
+        }
         const r = this.rainData[i];
-        r.y -= r.speed * dt;
-        r.x -= 2.4 * dt;
+        r.y -= r.speed * (isHeavy ? 1.25 : 0.95) * dt;
+        r.x += windX * 14 * dt;
         if (r.y < focusY - 2) {
           r.y = focusY + 22 + Math.random() * 6;
-          r.x = focusX + (Math.random() - 0.5) * 56;
-          r.z = focusZ + (Math.random() - 0.5) * 56;
+          r.x = focusX + (Math.random() - 0.5) * 58;
+          r.z = focusZ + (Math.random() - 0.5) * 58;
         }
-        const j = i * 6;
         pos[j] = r.x;
         pos[j + 1] = r.y;
         pos[j + 2] = r.z;
-        pos[j + 3] = r.x - 0.14;
-        pos[j + 4] = r.y - 1.35;
+        pos[j + 3] = r.x + windX * streakLen;
+        pos[j + 4] = r.y - streakLen;
         pos[j + 5] = r.z;
       }
       this.rainLines.geometry.attributes.position.needsUpdate = true;
     }
 
-    // Smoke / footstep puffs
     for (let i = 0; i < this.smokeCount; i++) {
       const s = this.smokeData[i];
       const sp = this.smokeSprites[i];
